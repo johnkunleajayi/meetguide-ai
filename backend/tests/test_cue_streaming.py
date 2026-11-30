@@ -28,7 +28,7 @@ class Stream(httpx.AsyncByteStream):
 
 
 class Provider(FakeProvider):
-    async def stream(self, system, user):
+    async def stream(self, system, user, **kwargs):
         value = await self.generate(system, user)
         raw = value.model_dump_json()
         for i in range(0, len(raw), 23):
@@ -118,7 +118,7 @@ def test_partial_is_useful_before_provider_finishes_and_final_validation_is_unch
         finish = asyncio.Event()
 
         class Paused:
-            async def stream(self, system, user):
+            async def stream(self, system, user, **kwargs):
                 raw = draft().model_dump_json()
                 boundary = raw.index(PARAGRAPHS[1])
                 yield raw[:boundary]
@@ -193,7 +193,7 @@ def test_failure_and_validation_never_leave_a_ready_partial(cue_api, failure):
     client, *_ = cue_api
 
     class Broken:
-        async def stream(self, system, user):
+        async def stream(self, system, user, **kwargs):
             if failure == "before":
                 raise ProviderUnavailable("UNAVAILABLE", 503)
             if failure == "validation":
@@ -226,7 +226,7 @@ def test_shared_deadline_cancels_stream_before_or_after_partial_without_new_retr
         cancelled = asyncio.Event()
 
         class Slow:
-            async def stream(self, system, user):
+            async def stream(self, system, user, **kwargs):
                 try:
                     if partial:
                         yield '{"paragraphs":["I would clarify the goal. '
@@ -256,7 +256,7 @@ def test_asgi_flushes_partial_before_completion_and_disconnect_cleans_up(cue_api
         lost = asyncio.Event()
 
         class Paused:
-            async def stream(self, system, user):
+            async def stream(self, system, user, **kwargs):
                 raw = draft().model_dump_json()
                 boundary = raw.index(PARAGRAPHS[1])
                 try:

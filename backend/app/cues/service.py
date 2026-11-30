@@ -6,20 +6,34 @@ from pydantic import ValidationError
 from app.context.repository import ContextRepository
 from app.context.retrieval import LocalLexicalIndex
 from app.core.timing import current, measure
-from app.cues import code_assist
-from app.cues.domain import CodeDraft, CueInput, Draft, Evidence
+from app.cues import code_assist, interview
+from app.cues.domain import (
+    CodeDraft,
+    CueInput,
+    Draft,
+    Evidence,
+    GlanceDraft,
+    InterviewDraft,
+)
 from app.cues.preview import preview
-from app.cues.prompt import SYSTEM, user_prompt, validate_draft
+from app.cues.prompt import SYSTEM, SYSTEM_GLANCE, user_prompt, validate_draft, validate_glance
 from app.cues.provider import CueProvider, ProviderUnavailable
+from app.cues.relevance import focus_for
 from app.cues.retrieval_query import retrieval_query
 from app.cues.stream_timing import mark
 
 logger = logging.getLogger(__name__)
 GROUNDING_REASONS = {
     "Unsupported evidence",
+    "Off-topic evidence",
+    "Unsolicited experience disclaimer",
     "Invalid spoken length",
     "Invalid paragraph",
     "Incomplete spoken text",
+    "Invalid glance format",
+    "Invalid memory cue",
+    "Invalid interview format",
+    "Spoken/private channel mix",
     "Coaching is not an answer",
     "Personal history without evidence",
     "Unsupported technology",
@@ -62,10 +76,34 @@ async def generate_cue(
     provider: CueProvider, payload: CueInput, evidence: list[Evidence], emit=None
 ):
     coding = payload.cue_kind == "code"
-    response_model = CodeDraft if coding else Draft
-    base_system = code_assist.SYSTEM_CODE if coding else SYSTEM
+    interviewing = not coding and bool(
+        payload._preparation and payload._preparation.purpose == "job_interview"
+    )
+    # Interview sessions have one answer format; accept legacy mode fields but ignore them.
+    detailed_interview = interviewing
+    focus = None if coding else focus_for(payload, evidence)
+    validation_evidence = (focus.grounding_evidence or evidence) if focus else evidence
+    if focus is not None:
+        evidence = focus.evidence
+    glance = not coding and not interviewing and payload.assistance_mode == "glance"
+    response_model = (
+        CodeDraft
+        if coding
+        else InterviewDraft
+        if interviewing
+        else GlanceDraft
+        if glance
+        else Draft
+    )
+    base_system = code_assist.SYSTEM_CODE if coding else SYSTEM_GLANCE if glance else SYSTEM
+    if interviewing:
+        base_system = interview.system(glance)
+    if detailed_interview and (timing := current.get()):
+        timing.values["prompt_version"] = interview.DETAILED_PROMPT_VERSION
     system = base_system
-    make_prompt = code_assist.prompt if coding else user_prompt
+    make_prompt = (
+        code_assist.prompt if coding else lambda p, e: user_prompt(p, e, focus=focus.metadata)
+    )
     stream_started = time.perf_counter()
     for attempt in range(2):
         if timing := current.get():
@@ -75,7 +113,11 @@ async def generate_cue(
                 draft = await provider.generate(
                     system,
                     make_prompt(payload, evidence),
-                    **({"response_model": response_model} if coding else {}),
+                    **(
+                        {"response_model": response_model}
+                        if coding or glance or interviewing
+                        else {}
+                    ),
                 )
             else:
                 if timing := current.get():
@@ -86,12 +128,24 @@ async def generate_cue(
                 async for fragment in provider.stream(
                     system,
                     make_prompt(payload, evidence),
-                    **({"response_model": response_model} if coding else {}),
+                    **(
+                        {"response_model": response_model}
+                        if coding or glance or interviewing
+                        else {}
+                    ),
                 ):
                     raw += fragment
                     if len(raw.encode()) > (32768 if coding else 16384):
                         raise ProviderUnavailable("RESPONSE_TOO_LARGE")
-                    text = code_assist.preview(raw, evidence) if coding else preview(raw, evidence)
+                    text = (
+                        code_assist.preview(raw, evidence)
+                        if coding
+                        else interview.preview(raw, validation_evidence, glance=glance)
+                        if interviewing
+                        else preview(raw, validation_evidence)
+                    )
+                    if not coding and text and focus.issue(text):
+                        text = ""
                     if text and text != shown:
                         mark("first_displayable_text")
                         if timing := current.get():
@@ -124,14 +178,27 @@ async def generate_cue(
         try:
             with measure("validation_ms"):
                 try:
+                    if not coding:
+                        rejection = focus.rejection(
+                            "\n".join(draft.paragraphs + getattr(draft, "talking_points", []))
+                        )
+                        if rejection:
+                            logger.warning("Live Cue relevance: rule=%s", rejection[1])
+                            raise ValueError(rejection[0])
                     result = (
                         code_assist.validate(draft, evidence)
                         if coding
-                        else validate_draft(draft, evidence)
+                        else interview.validate(draft, validation_evidence, glance)
+                        if interviewing
+                        else validate_glance(draft, validation_evidence)
+                        if glance
+                        else validate_draft(draft, validation_evidence)
                     )
                 finally:
                     if emit is not None:
                         mark("validation_completed")
+                if timing := current.get():
+                    timing.values["cue_outcome"] = result.outcome
                 return result
         except ValueError as error:
             reason = str(error) if str(error) in GROUNDING_REASONS else "VALIDATION_REJECTED"
@@ -145,14 +212,38 @@ async def generate_cue(
                 raise ProviderUnavailable("VALIDATION_REJECTED") from None
             # One conservative regeneration, not a second LLM judge. The prior output is
             # not resent; both attempts share the API's existing overall deadline/cancellation.
+            if detailed_interview:
+                if timing := current.get():
+                    timing.values["retry_feedback"] = (
+                        "style" if reason in interview.STYLE_FAILURES else "factual"
+                    )
+                system = interview.detailed_retry(reason)
+                continue
             system = base_system + (
                 "\nREGENERATE CONSERVATIVELY: previous output failed a local check: "
                 + reason
                 + ". Omit uncertain personal details and metrics. Use only clearly supported "
-                "experience; acknowledge missing facts and use a general approach for gaps. "
+                "experience; "
+                + (
+                    "put missing requested historical details in memory_cues. "
+                    if interviewing and glance
+                    else "include only confirmed historical details, without gap commentary. "
+                    if interviewing
+                    else "acknowledge missing facts and use a general approach for gaps. "
+                )
+                + (
+                    ""
+                    if coding
+                    else "Stay with the requested example and components; "
+                    "omit unrelated achievements and unasked missing-experience disclaimers. "
+                )
                 + (
                     "Return the required structured Code Assist fields and valid evidence IDs."
                     if coding
+                    else "Return only paragraphs and evidence_ids; no lists or private reminders. "
+                    if interviewing and not glance
+                    else "Return exactly one opening sentence and three short talking_points. "
+                    if glance
                     else "Return a complete short opening, useful talking_points "
                     "and valid evidence IDs."
                 )

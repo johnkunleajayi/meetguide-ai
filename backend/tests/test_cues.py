@@ -74,7 +74,7 @@ class FakeProvider:
         self.calls = []
         self.fail = False
 
-    async def generate(self, system, user):
+    async def generate(self, system, user, **kwargs):
         self.calls.append((system, json.loads(user)))
         if self.fail:
             raise ProviderUnavailable()
@@ -288,7 +288,7 @@ def test_honest_bridge_and_hypothetical_requested_technology_are_allowed():
 
 def test_invalid_draft_is_sanitized_as_provider_failure():
     class InvalidProvider:
-        async def generate(self, system, user):
+        async def generate(self, system, user, **kwargs):
             return Draft(paragraphs=["You should mention your experience.", "Explain the result."])
 
     with pytest.raises(ProviderUnavailable):
@@ -403,7 +403,7 @@ def test_safe_gemini_http_diagnostics_never_echo_error_body_or_key(settings, cap
 
 def test_safe_grounding_diagnostic_distinguishes_local_rejection(caplog):
     class InvalidProvider:
-        async def generate(self, system, user):
+        async def generate(self, system, user, **kwargs):
             output = draft()
             output.paragraphs[0] += " I worked at FictionalCorp on a private-example project."
             return output

@@ -15,7 +15,7 @@ export function CueCard({ card, current, removing, onRemove, onRetry }: { card: 
     {card.sourceAssembled && <p className="cue-draft-note">Assembled from finalized interviewer segments</p>}
     {card.answer ? <>
       {card.status !== "ready" && <p className="cue-draft-note">Draft · final grounding checks pending</p>}
-      {card.codeAssist ? <CodeAssist value={card.codeAssist} /> : <SpokenAnswer answer={card.answer} />}
+      {card.codeAssist ? <CodeAssist value={card.codeAssist} /> : <SpokenAnswer answer={card.answer} paragraphOnly={card.paragraphOnly} />}
       {card.status === "ready" && <p className="cue-grounding"><DesktopIcon name="document" size={13} />{card.grounding === "document_supported" ? `Uses ${card.sourceCount} document excerpt${card.sourceCount === 1 ? "" : "s"}` : "General approach · No personal experience claimed"}</p>}
     </> : card.status === "failed" ? <div className="cue-failure"><p role="alert">{card.error}</p><button className="retry-answer" onClick={onRetry}><DesktopIcon name="refresh" size={15} />Retry answer</button></div> : <p className="cue-waiting">{card.status === "queued" ? "Your question is waiting for the current answer." : "Preparing answer…"}</p>}
     {card.answer && card.status === "failed" && <div className="cue-failure"><p role="alert">{card.error}</p><button className="retry-answer" onClick={onRetry}><DesktopIcon name="refresh" size={15} />Retry answer</button></div>}
@@ -23,11 +23,11 @@ export function CueCard({ card, current, removing, onRemove, onRetry }: { card: 
 }
 
 
-function SpokenAnswer({ answer }: { answer: string }) {
+function SpokenAnswer({ answer, paragraphOnly = false }: { answer: string; paragraphOnly?: boolean }) {
   const blocks = answer.split(/\n\s*\n/);
   return <div className="live-cue-answer">{blocks.map((block, index) => {
     const lines = block.split("\n");
-    return lines.every(line => line.startsWith("• "))
+    return !paragraphOnly && lines.every(line => line.startsWith("• "))
       ? <ul className="cue-talking-points" key={index}>{lines.map((line, item) => <li key={item}>{line.slice(2)}</li>)}</ul>
       : <p key={index}>{block}</p>;
   })}</div>;

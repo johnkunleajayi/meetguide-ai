@@ -115,3 +115,23 @@ def test_defensive_filter_never_ranks_an_unselected_document():
             ]
 
     assert retrieve_evidence(Repository(), owner, question(owner, [selected])) == []
+
+
+@pytest.mark.parametrize("text", [
+    "Why should we hire you for this Presales Specialist / Solution Architect position?",
+    "What are your strengths for this role?",
+    "What qualifications do you bring to this position?",
+    "What makes you suitable for this role?",
+])
+def test_suitability_expands_profile_without_repeating_role_objective(text):
+    from app.cues.retrieval_query import PROFILE_TERMS
+
+    payload = question(uuid4(), text=text)
+    assert retrieval_query(payload) == text + "  " + PROFILE_TERMS
+    payload._preparation.purpose = "sales_meeting"
+    assert retrieval_query(payload) == text + " "
+
+
+def test_systems_integration_query_stays_unchanged():
+    text = "What experience do you have with systems integration?"
+    assert retrieval_query(question(uuid4(), text=text)) == text + " "

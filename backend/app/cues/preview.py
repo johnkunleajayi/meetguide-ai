@@ -7,18 +7,22 @@ from pydantic_core import from_json
 from app.cues.grounding import grounding_issue
 
 
-def preview(raw, evidence):
+def preview(raw, evidence, *, paragraph_only=False):
     try:
         value = from_json(raw, allow_partial="trailing-strings")
     except ValueError:
         return ""
     if not isinstance(value, dict):
         return ""
+    if paragraph_only and value.get("outcome") == "silent":
+        return ""
     paragraphs = value.get("paragraphs", [])
     if not isinstance(paragraphs, list):
         return ""
     points = value.get("talking_points", [])
     if not isinstance(points, list):
+        return ""
+    if paragraph_only and (len(paragraphs) > 2 or points or value.get("memory_cues")):
         return ""
     complete = []
     for paragraph in paragraphs[:3]:

@@ -41,9 +41,19 @@ impl AudioService {
             .map_err(|_| "Audio state is unavailable. Restart MeetGuide.")
     }
 
+    #[cfg(test)]
     fn start(
         &self,
         options: CaptureOptions,
+        authorize: impl FnOnce() -> Result<Option<crate::transcription::RelayConfig>, &'static str>,
+    ) -> Result<CaptureStatus, &'static str> {
+        self.start_with_mode(options, crate::cue::AssistanceMode::Detailed, authorize)
+    }
+
+    fn start_with_mode(
+        &self,
+        options: CaptureOptions,
+        assistance_mode: crate::cue::AssistanceMode,
         authorize: impl FnOnce() -> Result<Option<crate::transcription::RelayConfig>, &'static str>,
     ) -> Result<CaptureStatus, &'static str> {
         let _operation = self
@@ -85,6 +95,7 @@ impl AudioService {
         self.cues.reset(relay.as_ref().map(|_| session_id));
         self.cues
             .set_preparation(relay.as_ref().and_then(|r| r.preparation_token.clone()));
+        self.cues.set_assistance_mode(assistance_mode);
         if relay.is_some() {
             crate::cue::start(transcript.clone(), self.cues.clone());
         }
@@ -241,6 +252,7 @@ pub async fn audio_devices() -> Result<Devices, String> {
 
 #[tauri::command]
 pub async fn audio_start(
+    assistance_mode: Option<crate::cue::AssistanceMode>,
     preparation_id: String,
     preparation_revision: String,
     options: CaptureOptions,
@@ -251,7 +263,7 @@ pub async fn audio_start(
     let auth = auth.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         // Reuse the existing session validation; no new authentication mechanism.
-        audio.start(options, || {
+        audio.start_with_mode(options, assistance_mode.unwrap_or_default(), || {
             if auth.restore()?.is_none() {
                 return Err("Sign in to MeetGuide before starting audio capture.");
             }

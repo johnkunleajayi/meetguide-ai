@@ -224,3 +224,107 @@ it("labels assembled source and clears an incomplete draft on failure", async ()
   await screen.findByRole("button", {name:"Retry answer"});
   expect(screen.queryByText(unfinished)).toBeNull();
 });
+
+
+it("keeps legacy cue text readable without exposing obsolete mode labels", async () => {
+  vi.mocked(readCue).mockResolvedValue(snapshot([card(1),{...card(2),assistanceMode:"glance",answer:"I'd clarify the outcome and constraints before comparing the available options.\n\n• Map the interfaces and ownership.\n• Compare security, cost and support.\n• Validate the design through a pilot."}]));
+  render(<LiveCue sessionId={1} active />);
+  await screen.findByText("I tested approach 1.");
+  expect(screen.queryByText("Glance Mode")).toBeNull();
+  expect(screen.getAllByRole("listitem")).toHaveLength(3);
+  expect(screen.getByLabelText("Cue 2").getAttribute("data-assistance-mode")).toBeNull();
+  expect(screen.getByLabelText("Cue 1").getAttribute("data-assistance-mode")).toBeNull();
+  expect(screen.getByText("I tested approach 1.")).toBeTruthy();
+});
+
+
+it("does not render legacy memory cues and still removes the selected card", async () => {
+  const reminder = "Challenge: Recall the actual issue and your response.";
+  vi.mocked(readCue).mockResolvedValue(snapshot([{ ...card(1), memoryCues: [reminder] }, card(2)]));
+  render(<LiveCue sessionId={1} active />);
+  await screen.findByText("I tested approach 1.");
+  expect(screen.queryByText(reminder)).toBeNull();
+  expect(screen.queryByText("For you · not spoken")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Remove cue 1" }));
+  await waitFor(() => expect(screen.queryByText(reminder)).toBeNull());
+  expect(screen.getByText("I tested approach 2.")).toBeTruthy();
+});
+
+it("never presents stale memory cues during provisional output or failed retry", async () => {
+  const reminder = "Result: Recall a documented outcome.";
+  vi.mocked(readCue).mockResolvedValue(snapshot([{ ...card(1), status: "responding", memoryCues: [reminder] }]));
+  render(<LiveCue sessionId={1} active />);
+  await screen.findByText("Draft · final grounding checks pending");
+  expect(screen.queryByText(reminder)).toBeNull();
+  pushCue(snapshot([{ ...card(1), status: "failed", answer: null, memoryCues: [], error: "Please retry." }]));
+  fireEvent.click(await screen.findByRole("button", { name: "Retry answer" }));
+  await waitFor(() => expect(prepareCue).toHaveBeenCalledWith(1, 1, true));
+  expect(screen.queryByText(reminder)).toBeNull();
+});
+
+
+it("streaming completion keeps one answer card without a memory region", async () => {
+  const reminder = "Challenge: Recall the actual issue, if any.";
+  vi.mocked(readCue).mockResolvedValue(snapshot([{ ...card(1), status: "responding", answer: "I connected the two systems." }]));
+  render(<LiveCue sessionId={1} active />);
+  await screen.findByText("I connected the two systems.");
+  expect(screen.queryByRole("complementary", { name: "Memory cues, not spoken answer" })).toBeNull();
+  pushCue(snapshot([{ ...card(1), answer: "I connected the two systems.", memoryCues: [reminder] }]));
+  await screen.findByText("Ready to speak");
+  expect(screen.queryByText(reminder)).toBeNull();
+  expect(screen.getAllByRole("article")).toHaveLength(1);
+  expect(screen.queryByRole("complementary", { name: "Memory cues, not spoken answer" })).toBeNull();
+  expect(screen.getAllByText("I connected the two systems.")).toHaveLength(1);
+  expect(screen.queryByText(reminder)).toBeNull();
+  expect(document.querySelector(".live-cue-answer")?.textContent).not.toContain(reminder);
+});
+
+
+it("paragraph-only interview Detailed renders prose without Memory Cues", async () => {
+  const answer = "I built the integration to align lead information.\n\nI tested the mappings with colleagues.";
+  vi.mocked(readCue).mockResolvedValue(snapshot([{ ...card(1), assistanceMode: "detailed", paragraphOnly: true, answer, memoryCues: ["Challenge: Recall the actual issue."] }]));
+  render(<LiveCue sessionId={1} active />);
+  await screen.findByText("I built the integration to align lead information.");
+  const spoken = document.querySelector(".live-cue-answer")!;
+  expect(spoken.querySelectorAll("p")).toHaveLength(2);
+  expect(spoken.querySelectorAll("ul, ol, h1, h2, h3, h4")).toHaveLength(0);
+  expect(screen.queryByText("For you · not spoken")).toBeNull();
+  expect(screen.queryByText("Challenge: Recall the actual issue.")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Remove cue 1" }));
+  await waitFor(() => expect(screen.queryByText("I built the integration to align lead information.")).toBeNull());
+});
+
+it("legacy lists remain readable without obsolete mode or Memory Cue presentation", async () => {
+  const answer = "I connected the systems.\n\n• I mapped the fields.\n• I checked the values.\n• I tested the exchange.";
+  vi.mocked(readCue).mockResolvedValue(snapshot([{ ...card(1), assistanceMode: "glance", paragraphOnly: false, answer, memoryCues: ["Challenge: Recall the actual issue."] }, { ...card(2), assistanceMode: "detailed", paragraphOnly: false, answer }]));
+  render(<LiveCue sessionId={1} active />);
+  await screen.findAllByText("I connected the systems.");
+  expect(screen.queryByText("For you · not spoken")).toBeNull();
+  expect(document.querySelectorAll(".cue-talking-points")).toHaveLength(2);
+  expect(screen.queryByText("Challenge: Recall the actual issue.")).toBeNull();
+});
+
+it("paragraph-only streamed completion retains one prose answer and no coaching section", async () => {
+  const answer = "I connected the systems to align lead information.";
+  vi.mocked(readCue).mockResolvedValue(snapshot([{ ...card(1), status: "responding", answer }]));
+  render(<LiveCue sessionId={1} active />);
+  await screen.findByText(answer);
+  pushCue(snapshot([{ ...card(1), status: "ready", answer, paragraphOnly: true, memoryCues: [] }]));
+  await screen.findByText("Ready to speak");
+  expect(screen.getAllByText(answer)).toHaveLength(1);
+  expect(document.querySelectorAll(".live-cue-answer p")).toHaveLength(1);
+  expect(document.querySelectorAll(".cue-talking-points, .cue-memory")).toHaveLength(0);
+});
+
+
+it("a silent completion removes only the pending cue without an error or stopping the feed", async () => {
+  vi.mocked(readCue).mockResolvedValue(snapshot([card(1), {...card(2),status:"generating",answer:null}]));
+  render(<LiveCue sessionId={1} active />);
+  await screen.findByText("Question 2?");
+  pushCue(snapshot([card(1)]));
+  expect(screen.queryByText("Question 2?")).toBeNull();
+  expect(screen.getByText("I tested approach 1.")).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
+  pushCue(snapshot([card(1),card(3)]));
+  await screen.findByText("I tested approach 3.");
+});

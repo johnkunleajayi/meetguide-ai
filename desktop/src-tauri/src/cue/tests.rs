@@ -2,6 +2,7 @@ use super::*;
 use crate::understanding::{candidate::Candidate, domain::ConversationTurn, UnderstandingEngine};
 fn request(question: &str) -> CueInput {
     CueInput {
+        assistance_mode: AssistanceMode::Detailed,
         source_question: None,
         source_assembled: false,
         cue_kind: "conversation",
@@ -16,6 +17,9 @@ fn request(question: &str) -> CueInput {
 }
 fn reply() -> transport::CueReply {
     transport::CueReply {
+        outcome: "answer".into(),
+        paragraph_only: false,
+        memory_cues: vec![],
         timing: Default::default(),
         code_assist: None,
         answer: "I tested the integration.\n\nI checked the result.".into(),
@@ -1385,4 +1389,132 @@ fn assembled_question_retains_source_punctuation_and_duplicate_finals_do_not_rep
         assert_eq!(s.snapshot().unwrap().cards.len(), 1);
         assert_eq!(s.next(epoch).unwrap().input.question, normalized);
     });
+}
+
+#[test]
+fn assistance_mode_is_session_local_retained_on_retry_and_reset_for_legacy_clients() {
+    let (s, epoch) = service();
+    s.set_assistance_mode(AssistanceMode::Glance);
+    let id = s
+        .enqueue(
+            epoch,
+            None,
+            request("How would you approach this requirement?"),
+        )
+        .unwrap();
+    let job = s.next(epoch).unwrap();
+    assert!(job.input.assistance_mode == AssistanceMode::Glance);
+    assert!(s.snapshot().unwrap().cards[0].assistance_mode == AssistanceMode::Glance);
+    let wire = serde_json::to_value(&job.input).unwrap();
+    assert_eq!(wire["assistance_mode"], "glance");
+    s.finish(epoch, job, Err("Mock temporary failure"));
+    s.retry(1, id).unwrap();
+    let retry = s.next(epoch).unwrap();
+    assert!(retry.input.assistance_mode == AssistanceMode::Glance);
+    s.finish(epoch, retry, Ok(reply()));
+    s.reset(Some(2));
+    let epoch = s.lifecycle().0;
+    s.enqueue(
+        epoch,
+        None,
+        request("How would you approach this requirement?"),
+    );
+    assert!(s.next(epoch).unwrap().input.assistance_mode == AssistanceMode::Detailed);
+}
+
+#[test]
+fn memory_cues_are_final_only_and_removal_does_not_affect_fifo() {
+    let (s, epoch) = service();
+    s.enqueue(epoch, None, request("First interview question?"));
+    s.enqueue(epoch, None, request("Second interview question?"));
+    let first = s.next(epoch).unwrap();
+    s.progress(epoch, &first, Some("I worked on the integration."));
+    assert!(s.snapshot().unwrap().cards[0].memory_cues.is_empty());
+    let mut result = reply();
+    result.memory_cues = vec!["Challenge: Recall the actual issue and your response.".into()];
+    s.finish(epoch, first, Ok(result));
+    assert_eq!(s.snapshot().unwrap().cards[0].memory_cues.len(), 1);
+    let second = s.next(epoch).unwrap();
+    assert_eq!(second.id, 2);
+    s.remove(1, 1).unwrap();
+    s.finish(epoch, second, Err("Mock failure"));
+    s.retry(1, 2).unwrap();
+    let retry = s.next(epoch).unwrap();
+    assert!(s.snapshot().unwrap().cards[0].memory_cues.is_empty());
+    s.finish(epoch, retry, Ok(reply()));
+    assert!(s.snapshot().unwrap().cards[0].memory_cues.is_empty());
+}
+
+#[test]
+fn legacy_cue_reply_without_memory_cues_remains_valid() {
+    let result: transport::CueReply = serde_json::from_value(serde_json::json!({
+        "answer": "I would clarify the requirements.", "sources": [],
+        "grounding": "general_approach"
+    }))
+    .unwrap();
+    assert!(result.memory_cues.is_empty());
+    assert!(!result.paragraph_only);
+}
+
+#[test]
+fn paragraph_only_presentation_survives_ready_and_keeps_fifo_retry_remove() {
+    let (s, epoch) = service();
+    s.enqueue(epoch, None, request("Describe your integration project?"));
+    s.enqueue(epoch, None, request("What did you learn?"));
+    let first = s.next(epoch).unwrap();
+    s.progress(epoch, &first, Some("I built an integration."));
+    let mut answer = reply();
+    answer.paragraph_only = true;
+    s.finish(epoch, first, Ok(answer));
+    let snapshot = s.snapshot().unwrap();
+    assert!(snapshot.cards[0].paragraph_only);
+    assert!(snapshot.cards[0].memory_cues.is_empty());
+    assert_eq!(
+        serde_json::to_value(&snapshot).unwrap()["cards"][0]["paragraphOnly"],
+        true
+    );
+    let second = s.next(epoch).unwrap();
+    assert_eq!(second.id, 2);
+    s.remove(1, 1).unwrap();
+    s.finish(epoch, second, Err("Mock failure"));
+    s.retry(1, 2).unwrap();
+    let retry = s.next(epoch).unwrap();
+    assert!(!s.snapshot().unwrap().cards[0].paragraph_only);
+    let mut answer = reply();
+    answer.paragraph_only = true;
+    s.finish(epoch, retry, Ok(answer));
+    assert!(s.snapshot().unwrap().cards[0].paragraph_only);
+}
+
+#[test]
+fn silent_completion_does_not_show_error_or_block_the_next_question() {
+    let (s, epoch) = service();
+    s.enqueue(epoch, None, request("First question?"));
+    let first = s.next(epoch).unwrap();
+    s.finish(epoch, first, Ok(reply()));
+    s.enqueue(epoch, None, request("Unsupported personal experience?"));
+    let unsupported = s.next(epoch).unwrap();
+    s.enqueue(epoch, None, request("Next supported question?"));
+    let mut silent = reply();
+    silent.outcome = "silent".into();
+    silent.answer.clear();
+    silent.sources.clear();
+    s.finish(epoch, unsupported, Ok(silent));
+    let snapshot = s.snapshot().unwrap();
+    assert_eq!(
+        snapshot.cards.iter().map(|c| c.id).collect::<Vec<_>>(),
+        vec![1, 3]
+    );
+    assert!(snapshot.cards.iter().all(|c| c.error.is_none()));
+    let next = s
+        .next(epoch)
+        .expect("silent completion releases the FIFO slot");
+    assert_eq!(next.id, 3);
+    s.finish(epoch, next, Ok(reply()));
+    assert!(s
+        .snapshot()
+        .unwrap()
+        .cards
+        .iter()
+        .all(|c| c.status == "ready"));
 }

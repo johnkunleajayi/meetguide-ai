@@ -63,13 +63,15 @@ def metric_key(value: str) -> str:
 def grounding_issue(
     answer: str, evidence: list[Evidence], *, personal_claim: bool = False
 ) -> str | None:
-    source = canonical(" ".join(item.text for item in evidence))
+    # Role requirements can inform the answer, but cannot corroborate actual history.
+    personal_evidence = [item for item in evidence if item.context_role != "job_description"]
+    source = canonical(" ".join(item.text for item in personal_evidence))
     for sentence in re.split(r"(?<=[.!?])\s+", answer):
         # A hypothetical approach or acknowledgement is not a claim of actual experience.
         history = personal_claim or bool(HISTORY.search(sentence))
         if not history:
             continue
-        if not evidence:
+        if not personal_evidence:
             return "Personal history without evidence"
         if personal_claim:
             tenure = re.search(

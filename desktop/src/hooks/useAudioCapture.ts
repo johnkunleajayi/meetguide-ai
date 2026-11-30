@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { idleStatus, readAudioStatus, startAudio, stopAudio, type CaptureOptions } from "../lib/audio";
+import { idleStatus, readAudioStatus, startAudio, stopAudio, type AssistanceMode, type CaptureOptions } from "../lib/audio";
 
 export function useAudioCapture(authenticated: boolean) {
   const [status, setStatus] = useState(idleStatus);
@@ -43,13 +43,13 @@ export function useAudioCapture(authenticated: boolean) {
     if (!authenticated && status.state === "listening") void stop();
   }, [authenticated, status.state]);
 
-  async function start(options: CaptureOptions, preparationId: string, preparationRevision: string) {
+  async function start(options: CaptureOptions, preparationId: string, preparationRevision: string, assistanceMode?: AssistanceMode) {
     if (!enabled.current || busy.current) return;
     busy.current = true;
     setPending("starting");
     setError(null);
     try {
-      const value = await startAudio(options, preparationId, preparationRevision);
+      const value = await startAudio(options, preparationId, preparationRevision, assistanceMode);
       setStatus(value);
       if (!enabled.current) {
         try {

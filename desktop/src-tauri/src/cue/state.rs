@@ -1,4 +1,5 @@
 use super::transport::{CodeAssist, CodingContext, CueInput, CueReply};
+use super::AssistanceMode;
 use crate::timing::{emit, unix_ms, QuestionTiming};
 use serde::Serialize;
 use std::sync::Mutex;
@@ -15,8 +16,11 @@ pub struct CueCard {
     pub first_output_at_unix_ms: Option<u128>,
     pub cue_kind: &'static str,
     pub code_assist: Option<CodeAssist>,
+    pub memory_cues: Vec<String>,
+    pub paragraph_only: bool,
     pub question: String,
     pub source_assembled: bool,
+    pub assistance_mode: AssistanceMode,
     pub status: &'static str,
     pub answer: Option<String>,
     pub grounding: Option<String>,
@@ -37,6 +41,7 @@ struct Entry {
     version: u64,
 }
 struct State {
+    assistance_mode: AssistanceMode,
     current_code: Option<CodingContext>,
     last_code: Option<CodingContext>,
     in_flight: Option<(u64, u64)>,
@@ -66,6 +71,7 @@ impl Default for CueService {
         Self {
             publisher: Mutex::new(None),
             state: Mutex::new(State {
+                assistance_mode: AssistanceMode::Detailed,
                 current_code: None,
                 last_code: None,
                 in_flight: None,
@@ -144,6 +150,8 @@ impl CueService {
                     e.card.status = "generating";
                     e.card.answer = None;
                     e.card.code_assist = None;
+                    e.card.memory_cues.clear();
+                    e.card.paragraph_only = false;
                 }
                 self.publish(&s);
             }
@@ -152,6 +160,7 @@ impl CueService {
 
     pub fn reset(&self, active: Option<u64>) {
         if let Ok(mut s) = self.state.lock() {
+            s.assistance_mode = AssistanceMode::Detailed;
             s.current_code = None;
             s.last_code = None;
             s.in_flight = None;
@@ -164,6 +173,12 @@ impl CueService {
             s.notice = None;
             self.changed.send_replace(s.epoch);
             self.publish(&s);
+        }
+    }
+    // Called once by session startup, before workers run; no live-mode command.
+    pub fn set_assistance_mode(&self, mode: AssistanceMode) {
+        if let Ok(mut s) = self.state.lock() {
+            s.assistance_mode = mode;
         }
     }
     pub fn set_preparation(&self, token: Option<zeroize::Zeroizing<String>>) {
@@ -235,6 +250,7 @@ impl CueService {
         if s.epoch != epoch || s.active.is_none() {
             return None;
         }
+        input.assistance_mode = s.assistance_mode;
         let visible_question = input
             .source_question
             .clone()
@@ -270,6 +286,8 @@ impl CueService {
                     entry.card.error = None;
                     if entry.card.status == "responding" {
                         entry.card.code_assist = None;
+                        entry.card.memory_cues.clear();
+                        entry.card.paragraph_only = false;
                         entry.card.answer = None;
                         entry.card.status = "generating";
                     }
@@ -311,8 +329,11 @@ impl CueService {
                 first_output_at_unix_ms: None,
                 cue_kind: input.cue_kind,
                 code_assist: None,
+                memory_cues: vec![],
+                paragraph_only: false,
                 question: visible_question,
                 source_assembled: input.source_assembled,
+                assistance_mode: input.assistance_mode,
                 status: "queued",
                 answer: None,
                 grounding: None,
@@ -347,6 +368,8 @@ impl CueService {
         e.card.status = "generating";
         e.card.answer = None;
         e.card.code_assist = None;
+        e.card.memory_cues.clear();
+        e.card.paragraph_only = false;
         e.card.first_output_at_unix_ms = None;
         let job = Job {
             preparation_token,
@@ -403,11 +426,19 @@ impl CueService {
                 e.card.status = "queued";
                 e.card.answer = None;
                 e.card.code_assist = None;
+                e.card.memory_cues.clear();
+                e.card.paragraph_only = false;
                 self.publish(&s);
                 return;
             }
             match result {
                 Ok(reply) => {
+                    if reply.outcome == "silent" {
+                        emit(job.timing.record("cue_silent"));
+                        s.entries.retain(|entry| entry.card.id != job.id);
+                        self.publish(&s);
+                        return;
+                    }
                     let mut record = job.timing.record("cue_ready");
                     record["transport"] = serde_json::to_value(&reply.timing).unwrap_or_default();
                     emit(record);
@@ -415,6 +446,8 @@ impl CueService {
                     e.card.status = "ready";
                     e.card.answer = Some(reply.answer);
                     e.card.code_assist = reply.code_assist;
+                    e.card.memory_cues = reply.memory_cues;
+                    e.card.paragraph_only = reply.paragraph_only;
                     e.card.grounding = Some(reply.grounding);
                     e.card.source_count = reply.sources.len();
                     e.input.context.clear();
@@ -423,6 +456,8 @@ impl CueService {
                     emit(job.timing.record("cue_failed"));
                     e.card.answer = None;
                     e.card.code_assist = None;
+                    e.card.memory_cues.clear();
+                    e.card.paragraph_only = false;
                     e.card.grounding = None;
                     e.card.status = "failed";
                     e.card.error = Some(message.into());
@@ -460,6 +495,8 @@ impl CueService {
                 e.card.status = "queued";
                 e.card.error = None;
                 e.card.answer = None;
+                e.card.memory_cues.clear();
+                e.card.paragraph_only = false;
                 e.card.first_output_at_unix_ms = None;
                 self.publish(&s);
             }

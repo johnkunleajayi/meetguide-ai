@@ -379,10 +379,12 @@ def test_openai_validation_rejection_keeps_same_bounded_regeneration_policy(
     assert not any(e["type"] == "ready" for e in events)
     assert any(e["type"] == "reset" for e in events)
     assert len(calls) == 2
-    assert "REGENERATE CONSERVATIVELY" in calls[1]["instructions"]
+    assert "Correct factual support" in calls[1]["instructions"]
     assert calls[0]["input"] == calls[1]["input"]
     record = timing_records(caplog)[-1]
     assert record["generation_attempt_count"] == 2
+    assert record["retry_feedback"] == "factual"
+    assert record["prompt_version"] == "job-interview-detailed-v1"
     assert [d["generation_attempt"] for d in record["stream_diagnostics"]] == [1, 2]
     assert "InventedCorp" not in caplog.text
 

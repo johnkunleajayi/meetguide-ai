@@ -286,3 +286,15 @@ footer { padding: 15px 30px; display: flex; justify-content: space-between; gap:
 .cue-talking-points li { padding-left: 3px; margin: 10px 0; font-size: 16px; line-height: 1.65; overflow-wrap: anywhere; }
 .live-cue[data-current="true"] .cue-talking-points li { font-size: 18px; }
 .live-cue-question { white-space: pre-wrap; }
+
+.cue-mode-setting { padding: 4px 0 12px; max-width: 480px; }
+.cue-mode-setting p { font-size: 12px; color: var(--muted); margin: 8px 0 0; }
+.live-cue[data-assistance-mode="glance"] .live-cue-answer p { font-size: 19px; line-height: 1.6; margin: 14px 0; }
+.live-cue[data-assistance-mode="glance"] .cue-talking-points li { font-size: 16px; line-height: 1.55; margin: 9px 0; }
+
+/* Interview recall reminders stay separate from words ready to speak. */
+.cue-memory { overflow-wrap: anywhere; margin-top: 1.1rem; padding: .8rem 1rem; border-left: 2px solid var(--border); background: var(--surface-raised); }
+.cue-memory h4 { margin: 0 0 .5rem; font-size: .8rem; font-weight: 600; }
+.cue-memory h4 span { display: block; margin-top: .15rem; font-size: .72rem; font-weight: 400; opacity: .75; }
+.cue-memory ul { margin: 0; padding-left: 1rem; font-size: .85rem; line-height: 1.5; }
+.cue-memory li + li { margin-top: .35rem; }

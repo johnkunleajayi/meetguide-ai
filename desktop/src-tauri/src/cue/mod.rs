@@ -8,6 +8,7 @@ mod worker;
 use crate::understanding::domain::{EventType, MeaningfulEvent, Speaker};
 pub use state::CueService;
 use std::sync::Arc;
+pub use transport::AssistanceMode;
 use transport::{CueInput, CueTurn};
 pub use worker::start;
 
@@ -42,6 +43,7 @@ fn input(event: &MeaningfulEvent) -> Option<CueInput> {
     }
     context.reverse();
     Some(CueInput {
+        assistance_mode: AssistanceMode::Detailed,
         source_question: None,
         source_assembled: false,
         cue_kind: "conversation",

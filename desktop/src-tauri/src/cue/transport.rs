@@ -2,6 +2,14 @@ use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use zeroize::Zeroizing;
 
+#[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssistanceMode {
+    Glance,
+    #[default]
+    Detailed,
+}
+
 #[derive(Clone, Serialize)]
 pub struct CueTurn {
     pub speaker: &'static str,
@@ -35,6 +43,7 @@ impl CodeAssist {
 }
 #[derive(Clone, Serialize)]
 pub struct CueInput {
+    pub assistance_mode: AssistanceMode,
     // UI provenance only. Never replace the internal normalized generation request.
     #[serde(skip)]
     pub source_question: Option<String>,
@@ -52,6 +61,12 @@ pub struct CueInput {
 }
 #[derive(Deserialize)]
 pub struct CueReply {
+    #[serde(default = "answer_outcome")]
+    pub outcome: String,
+    #[serde(default)]
+    pub paragraph_only: bool,
+    #[serde(default)]
+    pub memory_cues: Vec<String>,
     #[serde(skip)]
     pub timing: crate::timing::TransportTiming,
     #[serde(default)]
@@ -59,6 +74,10 @@ pub struct CueReply {
     pub answer: String,
     pub grounding: String,
     pub sources: Vec<serde_json::Value>,
+}
+
+fn answer_outcome() -> String {
+    "answer".into()
 }
 
 pub async fn generate(
@@ -176,7 +195,21 @@ async fn send(
                                 || v.what_to_say.trim().is_empty()
                                 || !v.valid()
                         })
-                        || result.answer.is_empty()
+                        || (result.paragraph_only
+                            && (input.cue_kind == "code" || !result.memory_cues.is_empty()))
+                        || result.memory_cues.len() > 3
+                        || result.memory_cues.iter().any(|cue| {
+                            cue.trim().is_empty()
+                                || cue.chars().count() > 180
+                                || cue.contains(['\n', '\r'])
+                        })
+                        || !matches!(result.outcome.as_str(), "answer" | "silent")
+                        || (result.outcome == "silent"
+                            && (input.cue_kind == "code"
+                                || !result.answer.is_empty()
+                                || !result.sources.is_empty()
+                                || !result.memory_cues.is_empty()))
+                        || (result.outcome == "answer" && result.answer.is_empty())
                         || result.answer.chars().count() > 2400
                         || !matches!(
                             result.grounding.as_str(),
