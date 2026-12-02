@@ -204,6 +204,26 @@ impl<P: UnderstandingProvider> UnderstandingEngine<P> {
             self.snapshot.trimmed_turns += 1;
         }
     }
+    pub fn allow_silent_replay(&mut self, text: &str) {
+        let key = fingerprint(text);
+        // Do not split a newer question whose fragments are still being assembled.
+        if self
+            .snapshot
+            .turns
+            .back()
+            .is_some_and(|turn| turn.speaker == Speaker::Them && fingerprint(&turn.text) == key)
+        {
+            let progress = &mut self.progress[Speaker::Them.index()];
+            if progress.last_text == key {
+                progress.last_text.clear();
+            }
+            progress.force_new = true;
+        }
+        let aliases = assembly::prefix_keys(text);
+        self.fingerprints
+            .retain(|(seen, _)| seen != &key && !aliases.contains(seen));
+        // Keep seen (speaker, epoch, segment) identities: repeated ASR events stay suppressed.
+    }
     pub fn take_candidates(&mut self) -> Vec<candidate::Candidate> {
         self.outbox.drain(..).collect()
     }

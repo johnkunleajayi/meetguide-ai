@@ -23,6 +23,16 @@ PROFILE_TERMS = (
 )
 
 
+def interview_introduction(payload: CueInput) -> bool:
+    scope = payload._preparation
+    normalized = " ".join(re.findall(r"[^\W_]+", payload.question.casefold()))
+    return bool(
+        scope
+        and scope.purpose == "job_interview"
+        and re.search(r"\b(?:" + INTRODUCTION.pattern + r")\b", normalized)
+    )
+
+
 def retrieval_query(payload: CueInput) -> str:
     # Preserve the existing bounded follow-up topic query for other requests.
     previous = " ".join(turn.text for turn in payload.context)[-1200:]
@@ -34,7 +44,7 @@ def retrieval_query(payload: CueInput) -> str:
     query = payload.question + " " + previous
     scope = payload._preparation
     normalized = " ".join(re.findall(r"[^\W_]+", payload.question.casefold()))
-    if scope and scope.purpose == "job_interview" and INTRODUCTION.fullmatch(normalized):
+    if interview_introduction(payload):
         # The objective provides topic terms, not evidence or asserted personal facts.
         query += " " + scope.objective + " " + PROFILE_TERMS
     elif scope and scope.purpose == "job_interview" and SUITABILITY.match(normalized):

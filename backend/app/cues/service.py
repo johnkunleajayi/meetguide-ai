@@ -19,7 +19,7 @@ from app.cues.preview import preview
 from app.cues.prompt import SYSTEM, SYSTEM_GLANCE, user_prompt, validate_draft, validate_glance
 from app.cues.provider import CueProvider, ProviderUnavailable
 from app.cues.relevance import focus_for
-from app.cues.retrieval_query import retrieval_query
+from app.cues.retrieval_query import interview_introduction, retrieval_query
 from app.cues.stream_timing import mark
 
 logger = logging.getLogger(__name__)
@@ -57,9 +57,16 @@ def retrieve_evidence(repository: ContextRepository, user_id, payload: CueInput)
     selections = scope.documents if scope is not None and scope.user_id == user_id else []
     roles = {entry.document_id: entry.context_role for entry in selections}
     rows = repository.scoped_rows(user_id, list(roles)) if roles else []
-    ranked = LocalLexicalIndex().rank(
-        query, [(doc, chunk) for doc, chunk in rows if doc.id in roles], 3
-    )
+    rows = [(doc, chunk) for doc, chunk in rows if doc.id in roles]
+    introduction = payload.cue_kind != "code" and interview_introduction(payload)
+    ranked = LocalLexicalIndex().rank(query, rows, len(rows) if introduction else 3)
+    if introduction:
+        # Lead with the best matching selected resume; keep the other highest-ranked
+        # excerpts for role context. Never substitute unselected or nonmatching text.
+        resume = next((row for row in ranked if roles[row[1].id] == "resume"), None)
+        if resume is not None:
+            ranked = [resume] + [row for row in ranked if row[2].id != resume[2].id]
+        ranked = ranked[:3]
     return [
         Evidence(
             id=f"E{index}",

@@ -69,7 +69,9 @@ pub fn classify(text: &str, previous: bool) -> Option<Request> {
     }) && words
         .iter()
         .any(|w| matches!(w.as_str(), "array" | "list" | "tree" | "graph"));
-    if (construct && (object || language)) || algorithm {
+    // A modal language-only question asks about capability, not for a code artifact.
+    let capability = matches!(words.first().map(String::as_str), Some("can" | "could"));
+    if (construct && (object || (language && (!capability || referent)))) || algorithm {
         Some(Request::New)
     } else {
         None
@@ -112,5 +114,29 @@ mod tests {
         }
         assert_eq!(classify("Can you optimize that solution?", false), None);
         assert_eq!(classify("Can you do it without extra space?", false), None);
+    }
+}
+
+#[cfg(test)]
+mod capability_tests {
+    use super::*;
+    #[test]
+    fn bare_language_capability_is_not_a_request_to_generate_code() {
+        for text in [
+            "Can you write Salesforce Apex?",
+            "Could you write Python?",
+            "Tell me about your programming experience.",
+        ] {
+            assert_eq!(classify(text, false), None);
+            assert_eq!(classify(text, true), None);
+        }
+        for text in [
+            "Write an Apex trigger.",
+            "Can you write a function in Python?",
+            "Can you implement this in JavaScript?",
+            "Write Python to find duplicates in an array.",
+        ] {
+            assert_eq!(classify(text, false), Some(Request::New));
+        }
     }
 }

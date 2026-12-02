@@ -3,7 +3,7 @@ import { DesktopIcon } from "./DesktopIcon";
 import { useEffect, useRef, useState } from "react";
 import { clearCue, prepareCue, readCue, subscribeCue, type CueSnapshot } from "../lib/cue";
 
-export function LiveCue({ sessionId, active }: { sessionId: number; active: boolean }) {
+export function LiveCue({ sessionId, active, transcriptionStatus = "Checking transcription connection…" }: { sessionId: number; active: boolean; transcriptionStatus?: string }) {
   const [view, setView] = useState<CueSnapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [unread, setUnread] = useState(false);
@@ -80,13 +80,15 @@ export function LiveCue({ sessionId, active }: { sessionId: number; active: bool
   }
   return <section aria-label="Live Cue feed" className="cue-feed" id="live-cues">
     <div className="cue-feed-heading"><div><span className="eyebrow">WORDS FOR THE MOMENT</span><h2>Live Cues</h2></div><span>Session only</span></div>
-    {current?.notice && <p className="cue-notice" role="status">{current.notice.startsWith("Semantic understanding is unavailable.") ? "Conversation understanding is limited. Listening and question detection remain active." : current.notice}</p>}
+    {current?.notice && <p className="cue-notice" role="status">{current.notice.startsWith("Semantic understanding is unavailable.") ? "Conversation understanding is limited. Local question detection remains available." : current.notice}</p>}
     {error && <p role="alert">{error}</p>}
+    <p className="cue-notice" aria-live="polite">{transcriptionStatus}</p>
+    {current?.lastOutcome === "silent" && <p className="cue-notice" role="status">No spoken answer for the last question.</p>}
     <div className="cue-feed-scroll" ref={scroll} tabIndex={0} aria-label="Session cue cards" onScroll={() => {
       const element = scroll.current;
       if (element) { following.current = element.scrollHeight - element.scrollTop - element.clientHeight < 48; if (following.current) setUnread(false); }
     }}>
-      {!current?.cards.length && <div className="cue-empty"><DesktopIcon name="audio" size={32} /><h3>Stay with the conversation.</h3><p>Listening for the next question.</p><span>Live Cues respond to Them from System Audio. Your microphone adds context as You.</span></div>}
+      {!current?.cards.length && <div className="cue-empty"><DesktopIcon name="audio" size={32} /><h3>Stay with the conversation.</h3><span>Live Cues respond to Them from System Audio. Your microphone adds context as You.</span></div>}
       {current?.cards.map(card => <CueCard key={card.id} card={card} current={card.id === primaryCueId(current.cards)} removing={removing === card.id} onRemove={() => void remove(card.id)} onRetry={() => void retry(card.id)} />)}
     </div>
     {unread && <button className="audio-refresh" onClick={() => { following.current = true; setUnread(false); if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight; }}>New cue · View latest</button>}

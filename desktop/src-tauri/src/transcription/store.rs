@@ -104,6 +104,9 @@ impl TranscriptStore {
             self.snapshot.version += 1;
         }
     }
+    pub fn allow_silent_replay(&mut self, text: &str) {
+        self.understanding.allow_silent_replay(text);
+    }
     pub fn take_candidates(&mut self) -> Vec<crate::understanding::candidate::Candidate> {
         self.understanding.take_candidates()
     }

@@ -1,6 +1,6 @@
 import { readPreparations } from "../src/lib/preparation";
 vi.mock("../src/lib/preparation", () => ({ readPreparations: vi.fn(async () => [{ id: "p1", purpose: "custom", objective: "Fictional meeting", documents: [], active: true, updated_at: "revision-1" }]), activatePreparation: vi.fn(async () => {}), purposeLabel: (id: string) => id }));
-vi.mock("../src/lib/transcription", () => ({ readTranscript: vi.fn(async () => null), sourceLabel: (source: string) => source === "system" ? "Them" : "You" }));
+vi.mock("../src/lib/transcription", async (original) => ({ ...await original<typeof import("../src/lib/transcription")>(), readTranscript: vi.fn(async () => null) }));
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { AudioSession } from "../src/components/AudioSession";
@@ -29,12 +29,12 @@ it("requires authentication before enumeration or capture", () => {
 it("starts loopback, shows RMS activity, stops and restarts", async () => {
   render(<AudioSession authenticated />); await ready();
   const button = start(); fireEvent.click(button); fireEvent.click(button);
-  await screen.findByText("Listening"); expect(audio.startAudio).toHaveBeenCalledOnce();
+  await screen.findByText("Audio capture active"); expect(audio.startAudio).toHaveBeenCalledOnce();
   expect(audio.startAudio).toHaveBeenCalledWith({ mode: "system", systemDeviceId: null, microphoneDeviceId: null }, "p1", "revision-1", undefined);
   fireEvent.click(screen.getByText("Audio activity"));
   expect(Number(screen.getByRole("meter", { name: "System Audio activity" }).getAttribute("value"))).toBeCloseTo(66.6667, 3);
   fireEvent.click(screen.getByText("Stop Session")); await ready(); expect(screen.queryByRole("meter")).toBeNull();
-  fireEvent.click(start()); await screen.findByText("Listening"); expect(audio.startAudio).toHaveBeenCalledTimes(2);
+  fireEvent.click(start()); await screen.findByText("Audio capture active"); expect(audio.startAudio).toHaveBeenCalledTimes(2);
 });
 it("supports both streams and selected devices", async () => {
   vi.mocked(audio.startAudio).mockResolvedValue({ ...listening, microphone: meter });
@@ -42,7 +42,7 @@ it("supports both streams and selected devices", async () => {
   fireEvent.click(screen.getByRole("radio", { name: "Both" }));
   fireEvent.change(screen.getByLabelText("Playback device"), { target: { value: "speakers" } });
   fireEvent.change(screen.getByLabelText("Microphone device"), { target: { value: "mic" } });
-  fireEvent.click(start()); await screen.findByText("Listening");
+  fireEvent.click(start()); await screen.findByText("Audio capture active");
   expect(audio.startAudio).toHaveBeenCalledWith({ mode: "both", systemDeviceId: "speakers", microphoneDeviceId: "mic" }, "p1", "revision-1", undefined);
   fireEvent.click(screen.getByText("Audio activity"));
   expect(screen.getByRole("meter", { name: "Microphone activity" })).toBeTruthy();
@@ -51,7 +51,7 @@ it("supports microphone only", async () => {
   vi.mocked(audio.startAudio).mockResolvedValue({ ...listening, system: null, microphone: meter });
   render(<AudioSession authenticated />); await ready();
   fireEvent.click(screen.getByRole("radio", { name: "Microphone" }));
-  expect(screen.queryByLabelText("Playback device")).toBeNull(); fireEvent.click(start()); await screen.findByText("Listening");
+  expect(screen.queryByLabelText("Playback device")).toBeNull(); fireEvent.click(start()); await screen.findByText("Audio capture active");
   expect(audio.startAudio).toHaveBeenCalledWith({ mode: "microphone", systemDeviceId: null, microphoneDeviceId: null }, "p1", "revision-1", undefined);
 });
 it("handles missing microphone and refresh recovery", async () => {
@@ -69,7 +69,7 @@ it("reports unavailable playback devices", async () => {
 it("reports startup failure without claiming to listen", async () => {
   vi.mocked(audio.startAudio).mockRejectedValue("Microphone access is disabled in Windows.");
   render(<AudioSession authenticated />); await ready(); fireEvent.click(start());
-  expect((await screen.findByRole("alert")).textContent).toContain("Microphone access"); expect(screen.queryByText("Listening")).toBeNull(); await ready();
+  expect((await screen.findByRole("alert")).textContent).toContain("Microphone access"); expect(screen.queryByText("Audio capture active")).toBeNull(); await ready();
 });
 it("reports device loss from native polling", async () => {
   vi.mocked(audio.readAudioStatus).mockResolvedValue({ state: "error", system: null, microphone: null, error: "Audio device changed. Refresh and restart." });
@@ -77,13 +77,13 @@ it("reports device loss from native polling", async () => {
   expect((await screen.findByRole("alert")).textContent).toContain("Audio device changed"); await ready();
 });
 it("stops after authentication is removed", async () => {
-  const { rerender } = render(<AudioSession authenticated />); await ready(); fireEvent.click(start()); await screen.findByText("Listening");
+  const { rerender } = render(<AudioSession authenticated />); await ready(); fireEvent.click(start()); await screen.findByText("Audio capture active");
   rerender(<AudioSession authenticated={false} />); await waitFor(() => expect(audio.stopAudio).toHaveBeenCalledOnce());
   await waitFor(() => expect(start().disabled).toBe(true));
 });
 it("keeps Stop Session available after stop failure", async () => {
   vi.mocked(audio.stopAudio).mockRejectedValue("IPC failure");
-  render(<AudioSession authenticated />); await ready(); fireEvent.click(start()); await screen.findByText("Listening"); fireEvent.click(screen.getByText("Stop Session"));
+  render(<AudioSession authenticated />); await ready(); fireEvent.click(start()); await screen.findByText("Audio capture active"); fireEvent.click(screen.getByText("Stop Session"));
   expect((await screen.findByRole("alert")).textContent).toContain("Unable to stop capture");
   expect((screen.getByRole("button", { name: "Stop Session" }) as HTMLButtonElement).disabled).toBe(false);
 });
@@ -100,11 +100,11 @@ it("changing Private Display leaves live audio and Stop Session working", async 
   render(<AudioSession authenticated />);
   await ready();
   fireEvent.click(start());
-  await screen.findByText("Listening");
+  await screen.findByText("Audio capture active");
   fireEvent.click(await screen.findByRole("button", { name: "Turn off Private Display" }));
   await screen.findByText("Private Display: OFF");
   expect(audio.stopAudio).not.toHaveBeenCalled();
-  expect(screen.getByText("Listening")).toBeTruthy();
+  expect(screen.getByText("Audio capture active")).toBeTruthy();
   await waitFor(() => expect(audio.readAudioStatus).toHaveBeenCalled());
   fireEvent.click(screen.getByRole("button", { name: "Stop Session" }));
   await ready();
@@ -135,7 +135,7 @@ it("keeps Both source identity clear and secondary devices available before star
   expect(screen.getByLabelText("Playback device")).toBeTruthy();
   expect(screen.getByLabelText("Microphone device")).toBeTruthy();
   expect(audio.startAudio).not.toHaveBeenCalled();
-  fireEvent.click(start()); await screen.findByText("Following Them + You");
+  fireEvent.click(start()); await screen.findByText("Capturing Them + You");
   expect(screen.getByRole("radio", { name: "Both" }).matches(":disabled")).toBe(true);
   expect(screen.queryByText("Change preparation")).toBeNull();
   expect(screen.getByText("Fixed for this session")).toBeTruthy();
@@ -156,7 +156,7 @@ it("starts interviews with the default answer format and no mode selector", asyn
   render(<AudioSession authenticated />); await ready();
   expect(screen.queryByLabelText("Assistance mode")).toBeNull();
   expect(screen.queryByText("Glance Mode")).toBeNull();
-  fireEvent.click(start()); await screen.findByText("Listening");
+  fireEvent.click(start()); await screen.findByText("Audio capture active");
   expect(audio.startAudio).toHaveBeenCalledWith({mode:"system",systemDeviceId:null,microphoneDeviceId:null},"p1","revision-1",undefined);
 });
 
@@ -164,6 +164,6 @@ it("keeps preparation and audio configuration available without assistance setti
   render(<AudioSession authenticated />); await ready();
   expect(screen.queryByLabelText("Assistance mode")).toBeNull();
   expect(screen.getByRole("radio",{name:"Both"})).toBeTruthy();
-  fireEvent.click(start()); await screen.findByText("Listening");
+  fireEvent.click(start()); await screen.findByText("Audio capture active");
   expect(screen.getByRole("button",{name:"Stop Session"})).toBeTruthy();
 });

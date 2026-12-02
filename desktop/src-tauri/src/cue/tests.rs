@@ -1518,3 +1518,110 @@ fn silent_completion_does_not_show_error_or_block_the_next_question() {
         .iter()
         .all(|c| c.status == "ready"));
 }
+
+#[tokio::test]
+async fn fresh_turn_after_silence_can_retry_but_duplicate_candidates_cannot() {
+    let (s, epoch) = service();
+    let mut router = worker::Router::default();
+    let text = "Tell me about yourself.";
+    router
+        .process(candidate(1, text, Some(text), 1), &s, epoch, unavailable)
+        .await;
+    let first = s.next(epoch).unwrap();
+    let first_id = first.id;
+    let mut silent = reply();
+    silent.outcome = "silent".into();
+    silent.answer.clear();
+    silent.sources.clear();
+    s.finish(epoch, first, Ok(silent));
+    assert!(s.completed_silently(epoch, first_id));
+    assert_eq!(s.snapshot().unwrap().last_outcome, Some("silent"));
+    router
+        .process(candidate(1, text, Some(text), 1), &s, epoch, unavailable)
+        .await;
+    assert!(
+        s.next(epoch).is_none(),
+        "same-turn duplicate remains suppressed"
+    );
+    router
+        .process(candidate(2, text, Some(text), 1), &s, epoch, unavailable)
+        .await;
+    let retry = s
+        .next(epoch)
+        .expect("fresh turn retries silent answer before 45 seconds");
+    assert_ne!(retry.id, first_id);
+    assert_eq!(s.snapshot().unwrap().last_outcome, None);
+    router
+        .process(candidate(3, text, Some(text), 1), &s, epoch, unavailable)
+        .await;
+    s.finish(epoch, retry, Ok(reply()));
+    assert!(
+        s.next(epoch).is_none(),
+        "queued retry must not be duplicated"
+    );
+    router
+        .process(candidate(4, text, Some(text), 1), &s, epoch, unavailable)
+        .await;
+    assert!(
+        s.next(epoch).is_none(),
+        "successful answer retains replay suppression"
+    );
+    s.reset(Some(2));
+    assert!(!s.completed_silently(s.lifecycle().0, first_id));
+}
+
+#[tokio::test]
+async fn programming_capability_questions_are_normal_but_artifact_requests_are_code() {
+    let (s, epoch) = service();
+    let mut router = worker::Router::default();
+    let text = "Can you write Salesforce Apex?";
+    router
+        .process(candidate(1, text, Some(text), 1), &s, epoch, unavailable)
+        .await;
+    let job = s.next(epoch).unwrap();
+    assert_eq!(job.input.cue_kind, "conversation");
+    s.finish(epoch, job, Ok(reply()));
+    let text = "Can you write an Apex trigger to prevent duplicate Contacts?";
+    router
+        .process(candidate(2, text, Some(text), 1), &s, epoch, unavailable)
+        .await;
+    assert_eq!(s.next(epoch).unwrap().input.cue_kind, "code");
+}
+
+#[test]
+fn silent_replay_keeps_asr_identity_dedup_but_allows_new_final_segments() {
+    use crate::understanding::Speaker;
+    let mut engine = UnderstandingEngine::default();
+    engine.reset(true);
+    let text = "Tell me about yourself.";
+    engine.finalized(Speaker::Them, 1, 1, text, 0, 0);
+    engine.tick(1300);
+    let first = engine.take_candidates();
+    assert_eq!(first.len(), 1);
+    engine.allow_silent_replay(text);
+    engine.finalized(Speaker::Them, 1, 1, text, 1400, 1400);
+    engine.tick(2700);
+    assert!(engine.take_candidates().is_empty());
+    engine.finalized(Speaker::Them, 1, 2, text, 2800, 2800);
+    engine.tick(4100);
+    let retry = engine.take_candidates();
+    assert_eq!(retry.len(), 1);
+    assert_ne!(retry[0].turn_id, first[0].turn_id);
+}
+
+#[test]
+fn older_silent_completion_does_not_split_a_new_question_being_assembled() {
+    use crate::understanding::Speaker;
+    let mut engine = UnderstandingEngine::default();
+    engine.reset(true);
+    engine.finalized(Speaker::Them, 1, 1, "Tell me about yourself.", 0, 0);
+    engine.tick(1300);
+    assert_eq!(engine.take_candidates().len(), 1);
+    engine.finalized(Speaker::Them, 1, 2, "How did you undo", 1500, 1500);
+    engine.allow_silent_replay("Tell me about yourself.");
+    engine.finalized(Speaker::Them, 1, 3, "the migration?", 1700, 1700);
+    engine.tick(3000);
+    let next = engine.take_candidates();
+    assert_eq!(next.len(), 1);
+    assert_eq!(next[0].text, "How did you undo the migration?");
+}

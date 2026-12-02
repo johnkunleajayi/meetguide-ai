@@ -78,11 +78,20 @@ impl Router {
         let key = format!("{}:{anchor}:{code_anchor}", fingerprint(&c.text));
         if let Some((_, _, card)) = self.seen.iter().find(|(seen, _, _)| *seen == key) {
             let card = *card;
-            crate::timing::emit(
-                serde_json::json!({"stage":"candidate_routing","candidate_id":c.timing.question_id,"local_present":c.local.is_some(),"semantic_attempted":false,"semantic_provider":null,"semantic_outcome":"not_attempted","disposition":"duplicate-suppressed","queue_entry_created":false}),
-            );
-            self.remember_turn(c.turn_id, c.text, card, None);
-            return;
+            let same_turn = self
+                .turns
+                .iter()
+                .any(|t| t.id == c.turn_id && t.card == card);
+            if card.is_some_and(|id| service.completed_silently(epoch, id)) && !same_turn {
+                // A fresh spoken turn may retry a silent answer; same-turn/ASR repeats may not.
+                self.seen.retain(|(_, _, previous)| *previous != card);
+            } else {
+                crate::timing::emit(
+                    serde_json::json!({"stage":"candidate_routing","candidate_id":c.timing.question_id,"local_present":c.local.is_some(),"semantic_attempted":false,"semantic_provider":null,"semantic_outcome":"not_attempted","disposition":"duplicate-suppressed","queue_entry_created":false}),
+                );
+                self.remember_turn(c.turn_id, c.text, card, None);
+                return;
+            }
         }
         let previous = self.turns.iter().find(|turn| turn.id == c.turn_id);
         let delta = previous
@@ -323,6 +332,7 @@ impl Router {
 pub fn start(store: Arc<Mutex<crate::transcription::TranscriptStore>>, service: Arc<CueService>) {
     let (epoch, mut cancelled) = service.lifecycle();
     let answers = service.clone();
+    let answer_store = store.clone();
     tauri::async_runtime::spawn(async move {
         let mut router = Router::default();
         while service.active(epoch) {
@@ -348,7 +358,18 @@ pub fn start(store: Arc<Mutex<crate::transcription::TranscriptStore>>, service: 
             let gate = tokio::select! { biased; _ = cancelled.changed() => return, gate = answers.gate.lock() => gate };
             if let Some(job) = answers.next(epoch) {
                 let result = tokio::select! { biased; _ = cancelled.changed() => return, result = super::transport::generate(job.input.clone(), &job.timing.candidate.question_id, job.preparation_token.as_deref().map(|s| s.as_str()), job.timing.attempt, |text, code| answers.progress_code(epoch, &job, text, code)) => result };
+                let id = job.id;
+                let source = job
+                    .input
+                    .source_question
+                    .clone()
+                    .unwrap_or_else(|| job.input.question.clone());
                 answers.finish(epoch, job, result);
+                if answers.completed_silently(epoch, id) {
+                    if let Ok(mut store) = answer_store.lock() {
+                        store.allow_silent_replay(&source);
+                    }
+                }
             }
             drop(gate);
             tokio::select! { _ = cancelled.changed() => return, _ = tokio::time::sleep(Duration::from_millis(100)) => {} }

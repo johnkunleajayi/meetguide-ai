@@ -1,6 +1,6 @@
 import { LiveCue } from "./LiveCue";
 import { useEffect, useRef, useState } from "react";
-import { readTranscript, sourceLabel, type TranscriptSnapshot } from "../lib/transcription";
+import { readTranscript, sourceLabel, transcriptionActivity, type TranscriptSnapshot } from "../lib/transcription";
 
 export function TranscriptPanel({ authenticated }: { authenticated: boolean }) {
   const [snapshot, setSnapshot] = useState<TranscriptSnapshot | null>(null);
@@ -56,11 +56,11 @@ export function TranscriptPanel({ authenticated }: { authenticated: boolean }) {
       {!!snapshot?.trimmed && <p className="transcript-footnote">Showing recent conversation. Older entries are discarded to keep memory bounded.</p>}
       <p className="transcript-footnote">Live text stays in memory for this session. A new session or sign-out clears it.</p>
     </section>
-    <LiveCue sessionId={snapshot?.sessionId ?? 0} active={authenticated && !!snapshot?.understanding.active} />
+    <LiveCue sessionId={snapshot?.sessionId ?? 0} active={authenticated && !!snapshot?.understanding.active} transcriptionStatus={error ? "Unable to read transcription status" : transcriptionActivity(snapshot)} />
   </div>;
 }
 function streamLabel(state: string) {
-  return ({ streaming: "Listening", connecting: "Connecting", reconnecting: "Reconnecting", renewing: "Reconnecting", stopped: "Stopped", idle: "Not started", error: "Interrupted" } as Record<string, string>)[state] || "Checking connection";
+  return ({ streaming: "Connected", connecting: "Connecting", reconnecting: "Reconnecting", renewing: "Reconnecting", stopped: "Stopped", idle: "Not started", error: "Interrupted" } as Record<string, string>)[state] || "Checking connection";
 }
 function friendlyTranscriptionMessage(message: string) {
   if (/api.key|not.configured|configure|DEEPGRAM_API_KEY|GEMINI_API_KEY/i.test(message)) return "Live transcription is unavailable. Check your MeetGuide service configuration, then try a new session.";

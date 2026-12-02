@@ -48,7 +48,7 @@ it("clears the feed on stop/logout and does not restore cards on restart", async
   const { rerender } = render(<LiveCue sessionId={1} active />); await screen.findByText("I tested approach 1.");
   rerender(<LiveCue sessionId={1} active={false} />); expect(screen.queryByLabelText("Live Cue feed")).toBeNull();
   vi.mocked(readCue).mockResolvedValue({ sessionId: 2, cards: [], notice: null });
-  rerender(<LiveCue sessionId={2} active />); expect(screen.queryByText("I tested approach 1.")).toBeNull(); await screen.findByText("Listening for the next question.");
+  rerender(<LiveCue sessionId={2} active />); expect(screen.queryByText("I tested approach 1.")).toBeNull(); await screen.findByText("Checking transcription connection…");
 });
 it("a stale initial snapshot from the previous session cannot restore cue answers", async () => {
   let finish!: (value: CueSnapshot) => void;
@@ -189,7 +189,7 @@ it("emphasizes the active cue without reordering retained or queued questions", 
 it("describes degraded understanding without provider terminology and retains usable cues", async () => {
   vi.mocked(readCue).mockResolvedValue({ ...snapshot([card(1)]), notice: "Semantic understanding is unavailable. Local question detection remains active." });
   render(<LiveCue sessionId={1} active />);
-  await screen.findByText("Conversation understanding is limited. Listening and question detection remain active.");
+  await screen.findByText("Conversation understanding is limited. Local question detection remains available.");
   expect(screen.getByText("I tested approach 1.")).toBeTruthy();
   expect(screen.queryByText(/Semantic understanding/)).toBeNull();
 });
@@ -327,4 +327,15 @@ it("a silent completion removes only the pending cue without an error or stoppin
   expect(screen.queryByRole("alert")).toBeNull();
   pushCue(snapshot([card(1),card(3)]));
   await screen.findByText("I tested approach 3.");
+});
+
+it("shows silent completion separately from interrupted transcription and clears it for new work", async () => {
+  vi.mocked(readCue).mockResolvedValue({ ...snapshot(), lastOutcome: "silent" });
+  render(<LiveCue sessionId={1} active transcriptionStatus="Transcription interrupted" />);
+  await screen.findByText("No spoken answer for the last question.");
+  expect(screen.getByText("Transcription interrupted")).toBeTruthy();
+  expect(screen.queryByText("Listening for the next question.")).toBeNull();
+  pushCue({ ...snapshot([card(2)]), lastOutcome: null });
+  await screen.findByText("I tested approach 2.");
+  expect(screen.queryByText("No spoken answer for the last question.")).toBeNull();
 });

@@ -2,6 +2,7 @@ use super::transport::{CodeAssist, CodingContext, CueInput, CueReply};
 use super::AssistanceMode;
 use crate::timing::{emit, unix_ms, QuestionTiming};
 use serde::Serialize;
+use std::collections::HashSet;
 use std::sync::Mutex;
 use std::time::Instant;
 use tokio::sync::watch;
@@ -33,6 +34,7 @@ pub struct CueSnapshot {
     pub session_id: u64,
     pub cards: Vec<CueCard>,
     pub notice: Option<String>,
+    pub last_outcome: Option<&'static str>,
 }
 struct Entry {
     timing: QuestionTiming,
@@ -52,6 +54,8 @@ struct State {
     next: u64,
     entries: Vec<Entry>,
     notice: Option<String>,
+    last_outcome: Option<&'static str>,
+    silent_ids: HashSet<u64>,
 }
 pub struct Job {
     pub preparation_token: Option<zeroize::Zeroizing<String>>,
@@ -82,6 +86,8 @@ impl Default for CueService {
                 next: 0,
                 entries: vec![],
                 notice: None,
+                last_outcome: None,
+                silent_ids: HashSet::new(),
             }),
             gate: tokio::sync::Mutex::new(()),
             changed: watch::channel(0).0,
@@ -101,6 +107,7 @@ impl CueService {
                     session_id: s.active.unwrap_or(0),
                     cards: s.entries.iter().map(|e| e.card.clone()).collect(),
                     notice: s.notice.clone(),
+                    last_outcome: s.last_outcome,
                 });
             }
         }
@@ -171,6 +178,8 @@ impl CueService {
             s.entries.clear();
             s.next = 0;
             s.notice = None;
+            s.last_outcome = None;
+            s.silent_ids.clear();
             self.changed.send_replace(s.epoch);
             self.publish(&s);
         }
@@ -202,6 +211,7 @@ impl CueService {
                 session_id: s.active.unwrap_or(0),
                 cards: s.entries.iter().map(|e| e.card.clone()).collect(),
                 notice: s.notice.clone(),
+                last_outcome: s.last_outcome,
             })
             .map_err(|_| "Live Cues are unavailable.")
     }
@@ -212,6 +222,11 @@ impl CueService {
                 self.publish(&s);
             }
         }
+    }
+    pub fn completed_silently(&self, epoch: u64, id: u64) -> bool {
+        self.state
+            .lock()
+            .is_ok_and(|s| s.epoch == epoch && s.silent_ids.contains(&id))
     }
     pub fn coding_problem(&self, epoch: u64) -> Option<String> {
         let s = self.state.lock().ok()?;
@@ -250,6 +265,7 @@ impl CueService {
         if s.epoch != epoch || s.active.is_none() {
             return None;
         }
+        s.last_outcome = None;
         input.assistance_mode = s.assistance_mode;
         let visible_question = input
             .source_question
@@ -418,6 +434,7 @@ impl CueService {
                     }
                 }
             }
+            s.last_outcome = None;
             let Some(e) = s.entries.iter_mut().find(|e| e.card.id == job.id) else {
                 return;
             };
@@ -435,6 +452,8 @@ impl CueService {
                 Ok(reply) => {
                     if reply.outcome == "silent" {
                         emit(job.timing.record("cue_silent"));
+                        s.silent_ids.insert(job.id);
+                        s.last_outcome = Some("silent");
                         s.entries.retain(|entry| entry.card.id != job.id);
                         self.publish(&s);
                         return;

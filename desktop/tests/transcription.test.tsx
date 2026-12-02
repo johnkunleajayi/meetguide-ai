@@ -90,5 +90,25 @@ it("Remove preserves transcript updates and question understanding", async () =>
   await waitFor(() => expect(screen.queryByText("I tested the API.")).toBeNull());
   expect(screen.getByText("Question detected")).toBeTruthy();
   vi.mocked(readTranscript).mockResolvedValue({ ...detected, version: 2, entries: [{ ...partial.entries[0], text: "New speech after Remove" }] });
-  await screen.findByText("New speech after Remove"); expect(screen.getByText("Them · Listening")).toBeTruthy();
+  await screen.findByText("New speech after Remove"); expect(screen.getByText("Them · Connected")).toBeTruthy();
+});
+
+it("reports connection, incoming text, reconnect and interruption without assuming capture means transcription", async () => {
+  const { transcriptionActivity } = await import("../src/lib/transcription");
+  expect(transcriptionActivity(null)).toBe("Checking transcription connection…");
+  const snapshot = { ...partial, streams: [{ source: "system" as const, state: "streaming", message: null, droppedChunks: 0 }] };
+  expect(transcriptionActivity(snapshot)).toBe("Receiving transcription");
+  expect(transcriptionActivity({ ...snapshot, entries: [...snapshot.entries, { ...snapshot.entries[0], id: 2, finalText: true }] })).toBe("Waiting for the next question.");
+  expect(transcriptionActivity({ ...snapshot, entries: snapshot.entries.map(entry => ({ ...entry, finalText: true })) })).toBe("Waiting for the next question.");
+  expect(transcriptionActivity({ ...snapshot, streams: [{ ...snapshot.streams[0], state: "reconnecting" }] })).toBe("Reconnecting transcription…");
+  expect(transcriptionActivity({ ...snapshot, streams: [{ ...snapshot.streams[0], state: "error" }] })).toBe("Transcription interrupted");
+  expect(transcriptionActivity({ ...snapshot, streams: [{ ...snapshot.streams[0], state: "stopped" }] })).toBe("Transcription stopped");
+  expect(transcriptionActivity({ ...snapshot, streams: [{ ...snapshot.streams[0], state: "streaming" }, { ...snapshot.streams[0], source: "microphone", state: "error" }] })).toBe("Transcription interrupted");
+});
+
+it("shows interrupted transcription in the cue area even while the session remains active", async () => {
+  vi.mocked(readTranscript).mockResolvedValue({ ...detected, streams: [{ source: "system", state: "error", message: "Connection interrupted", droppedChunks: 0 }] });
+  render(<TranscriptPanel authenticated />);
+  await screen.findByText("Transcription interrupted");
+  expect(screen.queryByText("Listening for the next question.")).toBeNull();
 });
